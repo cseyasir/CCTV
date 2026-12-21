@@ -26,19 +26,64 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [confirm, setConfirm] = useState(false)
-  const [adminEmail, setAdminEmail] = useState('')
-  const [adminPassword, setAdminPassword] = useState('')
-  const [session, setSession] = useState(null)
+  const [localApiError, setLocalApiError] = useState('')
 
   async function refresh() {
     try {
-      const r = await fetch(`${API}/api/dashboard`, { cache: 'no-store' })
-      if (!r.ok) throw new Error(`API returned ${r.status}`)
-      setData(await r.json()); setError('')
-    } catch (e) { setError(`${e.message}. Check the local CCTV API connection.`) }
-    finally { setLoading(false) }
+      const { data: rows, error: dbError } = await supabase
+        .from('cctv_events')
+        .select('*')
+        .order('detected_at', { ascending: false })
+        .limit(2000)
+      if (dbError) throw dbError
+
+      const cloudEvents = (rows || []).map(row => ({
+        ...row,
+        id: row.event_id,
+        snapshot_url: null,
+        clip_url: null
+      }))
+
+      setData(prev => ({
+        ...prev,
+        events: cloudEvents,
+        stats: {
+          total_events: cloudEvents.length,
+          person_events: cloudEvents.filter(e => String(e.object_type || '').toLowerCase() === 'person').length,
+          whatsapp_sent: cloudEvents.filter(e => String(e.whatsapp_status || '').toLowerCase() === 'sent').length
+        },
+        updated_at: new Date().toISOString()
+      }))
+      setError('')
+
+      // Local-only information (recording list, live cameras and disk space)
+      // is optional and does not block cloud event history.
+      if (API) {
+        try {
+          const r = await fetch(`${API}/api/dashboard`, { cache: 'no-store' })
+          if (!r.ok) throw new Error(`Local API returned ${r.status}`)
+          const local = await r.json()
+          setData(prev => ({ ...prev, recordings: local.recordings || [], storage: local.storage, cameras: local.cameras || [] }))
+          setLocalApiError('')
+        } catch (e) {
+          setLocalApiError(e.message || 'Local CCTV API unavailable')
+          setData(prev => ({ ...prev, recordings: [], storage: null, cameras: [] }))
+        }
+      } else {
+        setLocalApiError('Local CCTV API URL is not configured')
+        setData(prev => ({ ...prev, recordings: [], storage: null, cameras: [] }))
+      }
+    } catch (e) {
+      setError(e.message || 'Could not load CCTV events from Supabase')
+    } finally {
+      setLoading(false)
+    }
   }
-  useEffect(() => { refresh(); supabase.auth.getSession().then(({data}) => setSession(data.session)); const {data: sub}=supabase.auth.onAuthStateChange((_event, s)=>setSession(s)); const t = setInterval(refresh, 10000); return () => { clearInterval(t); sub.subscription.unsubscribe() } }, [])
+  useEffect(() => {
+    refresh()
+    const t = setInterval(refresh, 10000)
+    return () => clearInterval(t)
+  }, [])
 
   const events = data?.events || []
   const recordings = data?.recordings || []
@@ -50,7 +95,6 @@ export default function App() {
   const low = storage && storage.free_bytes < storage.threshold_bytes
 
   async function deleteAll() {
-    if (!session) { setNotice('Sign in with an authorised CCTV administrator account before requesting deletion.'); return }
     setBusy(true); setNotice('')
     try {
       const { data: command, error } = await supabase.from('cctv_commands').insert({
@@ -62,13 +106,6 @@ export default function App() {
     } catch (e) { setNotice(e.message || 'Could not queue deletion command.') }
     finally { setBusy(false) }
   }
-
-  async function signIn(e) {
-    e.preventDefault(); setNotice('')
-    const {data, error} = await supabase.auth.signInWithPassword({email: adminEmail, password: adminPassword})
-    if (error) setNotice(error.message); else { setSession(data.session); setAdminPassword(''); setNotice('Administrator signed in.') }
-  }
-  async function signOut() { await supabase.auth.signOut(); setSession(null) }
 
 
   const nav = [
@@ -83,8 +120,8 @@ export default function App() {
       <div className="sidebottom"><div className="secure"><ShieldCheck size={17}/><span><b>Local-first storage</b><small>Media stays on CCTV PC</small></span></div><small className="version">DASHBOARD · 1.0</small></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><div className="eyebrow">SECURITY OPERATIONS / {section.toUpperCase()}</div><h1>{section}</h1></div><div className="topactions"><span className={`connection ${error?'offline':''}`}><i/>{error?'API disconnected':'API connected'}</span><button className="iconbtn" onClick={refresh} title="Refresh"><RefreshCw size={17}/></button>{session ? <button className="secondary" onClick={signOut}>Sign out</button> : <form onSubmit={signIn} style={{display:'flex',gap:6}}><input aria-label="Admin email" placeholder="Admin email" type="email" value={adminEmail} onChange={e=>setAdminEmail(e.target.value)} required/><input aria-label="Admin password" placeholder="Password" type="password" value={adminPassword} onChange={e=>setAdminPassword(e.target.value)} required/><button className="secondary" type="submit">Admin sign in</button></form>}</div></header>
-      {error && <div className="alert danger"><WifiOff size={18}/><span>{error}</span></div>}
+      <header className="topbar"><div><div className="eyebrow">SECURITY OPERATIONS / {section.toUpperCase()}</div><h1>{section}</h1></div><div className="topactions"><span className={`connection ${error?'offline':''}`}><i/>{error?'Cloud data disconnected':'Cloud data connected'}</span><button className="iconbtn" onClick={refresh} title="Refresh"><RefreshCw size={17}/></button></div></header>
+      {error && <div className="alert danger"><WifiOff size={18}/><span>{error}</span></div>}{localApiError && <div className="alert info"><CircleHelp size={18}/><span>Local CCTV API unavailable: cloud event history remains available; live cameras, local recordings and disk status require the Windows API tunnel.</span></div>}
       {notice && <div className="alert info"><CircleHelp size={18}/><span>{notice}</span><button onClick={()=>setNotice('')}><X size={16}/></button></div>}
       {low && <div className="alert warning"><AlertTriangle size={18}/><span><b>Storage threshold reached.</b> Only {bytes(storage.free_bytes)} free; alert threshold is {bytes(storage.threshold_bytes)}. WhatsApp warning is handled by the local CCTV service.</span></div>}
 
@@ -117,7 +154,7 @@ export default function App() {
 
       {section==='Cameras' && <div className="cameraGrid">{(data?.cameras||[]).map(c=><section className="panel cameraPanel" key={c.name}><div className="panelhead"><div><h3>{c.name.replace('_',' ')}</h3><p>RTSP live stream</p></div><span className={`pill ${c.status==='online'?'green':'gray'}`}>{c.status}</span></div><div className="liveframe"><img src={`${API}${c.stream_url}`} alt={`${c.name} live stream`} onError={e=>{e.currentTarget.style.display='none'}}/><div className="liveplaceholder"><Camera size={28}/><span>Live feed requires local network access</span></div></div></section>)}</div>}
 
-      <footer><span>SQLite local · Supabase event metadata and command queue</span><span>Last refresh: {date(data?.updated_at)}</span></footer>
+      <footer><span>Supabase event history · Local media remains on CCTV PC</span><span>Last refresh: {date(data?.updated_at)}</span></footer>
     </main>
     {confirm && <div className="modalback"><div className="modal"><div className="modalicon"><Trash2 size={21}/></div><h2>Delete all local CCTV media?</h2><p>This queues a request for the Windows CCTV computer. It will delete completed recordings, clips and snapshots only. Active files are protected; event history remains. The computer must be online to process the request.</p><div className="modalactions"><button className="secondary" onClick={()=>setConfirm(false)} disabled={busy}>Cancel</button><button className="dangerbtn" onClick={deleteAll} disabled={busy}>{busy?'Queueing…':'Queue deletion'}</button></div></div></div>}
   </div>
