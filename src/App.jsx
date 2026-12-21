@@ -99,11 +99,11 @@ export default function App() {
 
   const nav = [
     ['Overview', LayoutDashboard], ['Events', Activity],
-    ['Recordings', Video], ['Cameras', Camera]
+    ['Delete Recordings', Video], ['Cameras', Camera]
   ]
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><div className="brandmark"><Camera size={20}/></div><div><b>WATCHTOWER</b><small>CCTV CONTROL ROOM</small></div></div>
+      <div className="brand"><div className="brandmark"><Camera size={20}/></div><div><b>SHEIKH WATCHTOWER</b><small>CCTV CONTROL ROOM</small></div></div>
       <div className="navlabel">MONITORING</div>
       {nav.map(([name, Icon]) => <button key={name} className={`navitem ${section===name?'active':''}`} onClick={()=>setSection(name)}><Icon size={17}/>{name}</button>)}
       <div className="sidebottom"><div className="secure"><ShieldCheck size={17}/><span><b>Local-first storage</b><small>Media stays on CCTV PC</small></span></div><small className="version">DASHBOARD · 1.0</small></div>
@@ -138,7 +138,7 @@ export default function App() {
 
       {section==='Recordings' && <section className="panel"><div className="panelhead"><div><h3>Local recordings</h3><p>MP4 files stored on the CCTV computer</p></div><button className="dangerbtn" onClick={()=>setConfirm(true)}><Trash2 size={15}/> Delete all local media</button></div>
         <div className="callout"><AlertTriangle size={17}/><span>This deletes completed recordings, event clips and snapshots. Any file currently being written is kept, and live recording continues. Event history is retained.</span></div>
-        <div className="recordlist">{recordings.map((r,i)=><div className="recordrow" key={r.recording_id || `${r.file_name}-${i}`}><span className="fileicon"><Video size={18}/></span><span className="recordname"><b>{r.file_name}</b><small>{r.camera} · {date(r.modified_at)} · {r.status || '—'}</small></span><span className="filesize">{bytes(r.file_size_bytes)}</span>{API && r.url && <a className="openlink" href={`${API}${r.url}`} target="_blank" rel="noreferrer">Open</a>}</div>)}{!recordings.length&&<Empty text="No recording inventory has synced yet."/>}</div>
+        <div className="recordlist">{recordings.map((r,i)=>{const status=String(r.status||'UNKNOWN').toUpperCase();const statusColor=status==='RECORDING'?'#34d399':status==='DELETED'?'#fb7185':status==='COMPLETED'?'#a1a1aa':'#fbbf24';return <div className="recordrow" key={r.recording_id || `${r.file_name}-${i}`} style={{display:'grid',gridTemplateColumns:'38px minmax(0,1fr) minmax(150px,220px) auto auto',alignItems:'center',columnGap:'16px'}}><span className="fileicon"><Video size={18}/></span><span className="recordname"><b>{r.file_name}</b><small>{r.camera} · {date(r.modified_at)}</small></span><span className="recordstatus" style={{justifySelf:'center',minWidth:'118px',textAlign:'center',padding:'7px 13px',borderRadius:'7px',border:`1px solid ${statusColor}55`,background:`${statusColor}16`,color:statusColor,fontSize:'11px',fontWeight:800,letterSpacing:'.07em'}}>{status}</span><span className="filesize">{bytes(r.file_size_bytes)}</span>{API && r.url && status!=='DELETED' ? <a className="openlink" href={`${API}${r.url}`} target="_blank" rel="noreferrer">Open</a> : <span/>}</div>})}{!recordings.length&&<Empty text="No recording inventory has synced yet."/>}</div>
       </section>}
 
       {section==='Cameras' && <div className="cameraGrid">{(data?.cameras||[]).map(c=><section className="panel cameraPanel" key={c.camera}><div className="panelhead"><div><h3>{c.camera.replace('_',' ')}</h3><p>Last camera heartbeat: {date(c.last_seen_at)}</p></div><span className={`pill ${c.status==='ONLINE'?'green':'gray'}`}>{String(c.status || 'UNKNOWN').toLowerCase()}</span></div><div className="liveframe">{API && <img src={`${API}/stream/${c.camera}`} alt={`${c.camera} live stream`} onError={e=>{e.currentTarget.style.display='none'}}/>}<div className="liveplaceholder"><Camera size={28}/><span>Live feed requires local network access</span></div></div></section>)}</div>}
