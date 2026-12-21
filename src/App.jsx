@@ -84,17 +84,30 @@ export default function App() {
   const low = storage && storage.free_bytes < storage.threshold_bytes
 
   async function deleteAll() {
-    setBusy(true); setNotice('')
-    try {
-      const { data: command, error } = await supabase.from('cctv_commands').insert({
-        command_type: 'DELETE_COMPLETED_MEDIA', status: 'PENDING'
-      }).select('id').single()
-      if (error) throw error
-      setNotice(`Deletion request queued (${command.id}). The Windows CCTV computer will process it when online.`)
-      setConfirm(false)
-    } catch (e) { setNotice(e.message || 'Could not queue deletion command.') }
-    finally { setBusy(false) }
+  setBusy(true);
+  setNotice('');
+
+  try {
+    const { error } = await supabase
+      .from('cctv_commands')
+      .insert({
+        command_type: 'DELETE_COMPLETED_MEDIA',
+        status: 'PENDING'
+      });
+
+    if (error) throw error;
+
+    setNotice(
+      'Deletion request queued. The CCTV computer will process it when online.'
+    );
+
+    setConfirm(false);
+  } catch (e) {
+    setNotice(e.message || 'Could not queue deletion command.');
+  } finally {
+    setBusy(false);
   }
+}
 
 
   const nav = [
