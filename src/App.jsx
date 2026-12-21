@@ -37,42 +37,31 @@ export default function App() {
         .limit(2000)
       if (dbError) throw dbError
 
-      const cloudEvents = (rows || []).map(row => ({
-        ...row,
-        id: row.event_id,
-        snapshot_url: null,
-        clip_url: null
-      }))
-
+      const cloudEvents = (rows || []).map(row => ({ ...row, id: row.event_id, snapshot_url: null, clip_url: null }))
+      const [recordingResult, cameraResult, systemResult] = await Promise.all([
+        supabase.from('cctv_recordings').select('*').order('modified_at', { ascending: false }).limit(1000),
+        supabase.from('cctv_camera_status').select('*').order('camera'),
+        supabase.from('cctv_system_status').select('*').eq('id', 1).maybeSingle()
+      ])
+      if (recordingResult.error) throw recordingResult.error
+      if (cameraResult.error) throw cameraResult.error
+      if (systemResult.error) throw systemResult.error
+      const system = systemResult.data || null
       setData(prev => ({
         ...prev,
         events: cloudEvents,
+        recordings: recordingResult.data || [],
+        cameras: cameraResult.data || [],
+        storage: system ? { ...system, threshold_bytes: 100 * 1024 ** 3 } : null,
         stats: {
           total_events: cloudEvents.length,
-          person_events: cloudEvents.filter(e => String(e.object_type || '').toLowerCase() === 'person').length,
+          person_events: cloudEvents.filter(e => String(e.object_type || '').toLowerCase().includes('person')).length,
           whatsapp_sent: cloudEvents.filter(e => String(e.whatsapp_status || '').toLowerCase() === 'sent').length
         },
         updated_at: new Date().toISOString()
       }))
       setError('')
-
-      // Local-only information (recording list, live cameras and disk space)
-      // is optional and does not block cloud event history.
-      if (API) {
-        try {
-          const r = await fetch(`${API}/api/dashboard`, { cache: 'no-store' })
-          if (!r.ok) throw new Error(`Local API returned ${r.status}`)
-          const local = await r.json()
-          setData(prev => ({ ...prev, recordings: local.recordings || [], storage: local.storage, cameras: local.cameras || [] }))
-          setLocalApiError('')
-        } catch (e) {
-          setLocalApiError(e.message || 'Local CCTV API unavailable')
-          setData(prev => ({ ...prev, recordings: [], storage: null, cameras: [] }))
-        }
-      } else {
-        setLocalApiError('Local CCTV API URL is not configured')
-        setData(prev => ({ ...prev, recordings: [], storage: null, cameras: [] }))
-      }
+      setLocalApiError(API ? '' : 'Cloud metadata is available. Live camera video and opening local media require the Windows API tunnel.')
     } catch (e) {
       setError(e.message || 'Could not load CCTV events from Supabase')
     } finally {
@@ -121,7 +110,7 @@ export default function App() {
     </aside>
     <main className="main">
       <header className="topbar"><div><div className="eyebrow">SECURITY OPERATIONS / {section.toUpperCase()}</div><h1>{section}</h1></div><div className="topactions"><span className={`connection ${error?'offline':''}`}><i/>{error?'Cloud data disconnected':'Cloud data connected'}</span><button className="iconbtn" onClick={refresh} title="Refresh"><RefreshCw size={17}/></button></div></header>
-      {error && <div className="alert danger"><WifiOff size={18}/><span>{error}</span></div>}{localApiError && <div className="alert info"><CircleHelp size={18}/><span>Local CCTV API unavailable: cloud event history remains available; live cameras, local recordings and disk status require the Windows API tunnel.</span></div>}
+      {error && <div className="alert danger"><WifiOff size={18}/><span>{error}</span></div>}{localApiError && <div className="alert info"><CircleHelp size={18}/><span>Cloud metadata is available. Live camera video and opening local media require the Windows API tunnel.</span></div>}
       {notice && <div className="alert info"><CircleHelp size={18}/><span>{notice}</span><button onClick={()=>setNotice('')}><X size={16}/></button></div>}
       {low && <div className="alert warning"><AlertTriangle size={18}/><span><b>Storage threshold reached.</b> Only {bytes(storage.free_bytes)} free; alert threshold is {bytes(storage.threshold_bytes)}. WhatsApp warning is handled by the local CCTV service.</span></div>}
 
@@ -139,7 +128,7 @@ export default function App() {
             <div className="threshold"><AlertTriangle size={15}/> WhatsApp alert threshold: {bytes(storage?.threshold_bytes)} free</div>
           </section>
           <section className="panel"><div className="panelhead"><div><h3>Camera status</h3><p>Recorder connection state</p></div><span className="muted">{data?.cameras?.length || 0} configured</span></div>
-            <div className="cameraMini">{(data?.cameras||[]).map(c=><div className="cameraRow" key={c.name}><span className="camicon"><Camera size={17}/></span><span><b>{c.name.replace('_',' ')}</b><small>RTSP camera</small></span><span className={`status ${c.status==='online'?'online':''}`}><i/>{c.status}</span></div>)}</div>
+            <div className="cameraMini">{(data?.cameras||[]).map(c=><div className="cameraRow" key={c.camera}><span className="camicon"><Camera size={17}/></span><span><b>{c.camera.replace('_',' ')}</b><small>Last seen: {date(c.last_seen_at)}</small></span><span className={`status ${c.status==='ONLINE'?'online':''}`}><i/>{String(c.status || 'UNKNOWN').toLowerCase()}</span></div>)}</div>
           </section>
         </div>
         <section className="panel"><div className="panelhead"><div><h3>Recent detection events</h3><p>Latest local event records</p></div><button className="textbtn" onClick={()=>setSection('Events')}>View all events</button></div><EventTable events={events.slice(0,6)}/></section>
@@ -149,10 +138,10 @@ export default function App() {
 
       {section==='Recordings' && <section className="panel"><div className="panelhead"><div><h3>Local recordings</h3><p>MP4 files stored on the CCTV computer</p></div><button className="dangerbtn" onClick={()=>setConfirm(true)}><Trash2 size={15}/> Delete all local media</button></div>
         <div className="callout"><AlertTriangle size={17}/><span>This deletes completed recordings, event clips and snapshots. Any file currently being written is kept, and live recording continues. Event history is retained.</span></div>
-        <div className="recordlist">{recordings.map((r,i)=><div className="recordrow" key={`${r.name}-${i}`}><span className="fileicon"><Video size={18}/></span><span className="recordname"><b>{r.name}</b><small>{r.camera} · {date(r.modified)}</small></span><span className="filesize">{bytes(r.size_bytes)}</span><a className="openlink" href={`${API}${r.url}`} target="_blank" rel="noreferrer">Open</a></div>)}{!recordings.length&&<Empty text="No local recordings found."/>}</div>
+        <div className="recordlist">{recordings.map((r,i)=><div className="recordrow" key={r.recording_id || `${r.file_name}-${i}`}><span className="fileicon"><Video size={18}/></span><span className="recordname"><b>{r.file_name}</b><small>{r.camera} · {date(r.modified_at)} · {r.status || '—'}</small></span><span className="filesize">{bytes(r.file_size_bytes)}</span>{API && r.url && <a className="openlink" href={`${API}${r.url}`} target="_blank" rel="noreferrer">Open</a>}</div>)}{!recordings.length&&<Empty text="No recording inventory has synced yet."/>}</div>
       </section>}
 
-      {section==='Cameras' && <div className="cameraGrid">{(data?.cameras||[]).map(c=><section className="panel cameraPanel" key={c.name}><div className="panelhead"><div><h3>{c.name.replace('_',' ')}</h3><p>RTSP live stream</p></div><span className={`pill ${c.status==='online'?'green':'gray'}`}>{c.status}</span></div><div className="liveframe"><img src={`${API}${c.stream_url}`} alt={`${c.name} live stream`} onError={e=>{e.currentTarget.style.display='none'}}/><div className="liveplaceholder"><Camera size={28}/><span>Live feed requires local network access</span></div></div></section>)}</div>}
+      {section==='Cameras' && <div className="cameraGrid">{(data?.cameras||[]).map(c=><section className="panel cameraPanel" key={c.camera}><div className="panelhead"><div><h3>{c.camera.replace('_',' ')}</h3><p>Last camera heartbeat: {date(c.last_seen_at)}</p></div><span className={`pill ${c.status==='ONLINE'?'green':'gray'}`}>{String(c.status || 'UNKNOWN').toLowerCase()}</span></div><div className="liveframe">{API && <img src={`${API}/stream/${c.camera}`} alt={`${c.camera} live stream`} onError={e=>{e.currentTarget.style.display='none'}}/>}<div className="liveplaceholder"><Camera size={28}/><span>Live feed requires local network access</span></div></div></section>)}</div>}
 
       <footer><span>Supabase event history · Local media remains on CCTV PC</span><span>Last refresh: {date(data?.updated_at)}</span></footer>
     </main>
