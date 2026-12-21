@@ -99,7 +99,7 @@ export default function App() {
 
   const nav = [
     ['Overview', LayoutDashboard], ['Events', Activity],
-    ['Delete Recordings', Video], ['Cameras', Camera]
+    ['Recordings', Video], ['Cameras', Camera]
   ]
   return <div className="shell">
     <aside className="sidebar">
