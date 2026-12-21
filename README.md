@@ -1,47 +1,12 @@
-# CCTV Control Room Dashboard
+# CCTV Supabase deletion-command integration
 
-React + Vite frontend for the supplied two-camera Python/Flask CCTV application.
+1. Run `supabase_cctv_commands.sql` in Supabase SQL Editor.
+2. In Supabase Authentication, create trusted administrator accounts. Set each administrator's `app_metadata.role` to `admin` using a trusted server-side Admin API/dashboard process (never from the browser). The SQL policies allow only this role to enqueue/read commands. Disable public signups if they are not needed.
+3. On the Windows CCTV PC, set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as environment variables. Use a current Supabase secret key (`sb_secret_...`) or legacy service_role JWT. Never put this key in Vercel or React.
+4. On Vercel set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (publishable/anon key only), then redeploy.
+5. Run `npm install` and `npm run build` in the React project before pushing.
+6. Replace the running Python script with `cctv_app_updated.py` after backing up the current file. Start it normally. It polls every 10 seconds.
 
-## Included UI
-- Overview cards for detections, person events, WhatsApp alert count and disk space.
-- Camera connection status and live MJPEG preview.
-- Detection event history with email/WhatsApp status and local media links.
-- Local recording list.
-- A confirmed "Delete all local media" action. It deletes files in `Recordings`, `EventClips`, and `CapturedPhotos`, but retains SQLite detection history. The backend refuses deletion while continuous recording files are active.
+Delete flow: authenticated dashboard user inserts a PENDING command. The Windows worker conditionally claims it as PROCESSING, calls the existing local delete endpoint, then updates COMPLETED/FAILED and stores a report. The existing endpoint protects active continuous recordings and active person-event clip/snapshot paths and retains SQLite event rows. Media is never sent to Supabase.
 
-## Run locally
-1. Install Node.js LTS.
-2. In this folder run `npm install`.
-3. Copy `.env.example` to `.env` and set `VITE_API_BASE_URL=http://127.0.0.1:5000`.
-4. Run `npm run dev`.
-
-## Build / Vercel
-- Build command: `npm run build`
-- Output directory: `dist`
-- Set `VITE_API_BASE_URL` in Vercel to the secured address of the local Flask API.
-
-## Python backend
-`cctv_app_updated.py` is based on the uploaded source and adds:
-- JSON API endpoints used by this dashboard.
-- Inline local media endpoints for browser playback.
-- The guarded local media deletion endpoint.
-- A WhatsApp text warning when free disk space falls below the existing 14 GB threshold. It uses the configured WhatsApp Desktop group and the existing 30-minute storage cooldown. It does not approve or trigger deletion.
-- Environment-only placeholders for camera RTSP URLs and Gmail settings; credentials from the uploaded source are not copied into this package.
-
-## Required environment variables on the CCTV PC
-- `CCTV_CAMERA_1_RTSP`
-- `CCTV_CAMERA_2_RTSP`
-- `CCTV_EMAIL`
-- `CCTV_APP_PASSWORD`
-- `CCTV_RECIPIENT`
-- `CCTV_WHATSAPP_ENABLED=1`
-- Optional `CCTV_DASHBOARD_ORIGINS` as a comma-separated allowlist of exact frontend origins.
-
-## Important deployment/security notes
-- Do not expose the Flask port publicly. Vercel cannot access a CCTV PC's `localhost`. Use a private authenticated network such as Tailscale or a properly secured tunnel, plus an authentication layer before remote use.
-- The CORS allowlist is not authentication.
-- The dashboard currently reads the Flask JSON API. SQLite-to-Supabase background synchronisation is not included in this first UI package because Supabase project URL, schema and server-side credentials have not been supplied. Do not put a Supabase service-role key in Vercel frontend variables.
-- Existing uploaded source contained camera and Gmail credentials. Those credentials should be rotated before using the revised app.
-- The 14 GB threshold is the value in the uploaded code (`14 * 1024 ** 3`); its nearby comment incorrectly says 3 GB.
-- Test deletion on a backup first. Deletion is permanent.
-"# CCTV" 
+Important: test with sample media first. Supabase `service_role`/secret key is a privileged secret; keep it only on the Windows computer. Rotate any credentials previously pasted into chat/source code.

@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
+import { createClient } from '@supabase/supabase-js'
+
+const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY)
 import {
   Activity, AlertTriangle, Bell, Camera, ChartNoAxesCombined, CircleHelp,
   Clock3, Database, Download, HardDrive, LayoutDashboard, RefreshCw,
@@ -23,6 +26,9 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [confirm, setConfirm] = useState(false)
+  const [adminEmail, setAdminEmail] = useState('')
+  const [adminPassword, setAdminPassword] = useState('')
+  const [session, setSession] = useState(null)
 
   async function refresh() {
     try {
@@ -32,7 +38,7 @@ export default function App() {
     } catch (e) { setError(`${e.message}. Check the local CCTV API connection.`) }
     finally { setLoading(false) }
   }
-  useEffect(() => { refresh(); const t = setInterval(refresh, 10000); return () => clearInterval(t) }, [])
+  useEffect(() => { refresh(); supabase.auth.getSession().then(({data}) => setSession(data.session)); const {data: sub}=supabase.auth.onAuthStateChange((_event, s)=>setSession(s)); const t = setInterval(refresh, 10000); return () => { clearInterval(t); sub.subscription.unsubscribe() } }, [])
 
   const events = data?.events || []
   const recordings = data?.recordings || []
@@ -44,16 +50,26 @@ export default function App() {
   const low = storage && storage.free_bytes < storage.threshold_bytes
 
   async function deleteAll() {
+    if (!session) { setNotice('Sign in with an authorised CCTV administrator account before requesting deletion.'); return }
     setBusy(true); setNotice('')
     try {
-      const r = await fetch(`${API}/api/recordings/delete-all`, { method: 'POST' })
-      const result = await r.json()
-      if (!r.ok) throw new Error(result.message || `Request failed (${r.status})`)
-      setNotice(`${result.message} Files deleted: ${result.deleted_files}.`)
-      setConfirm(false); await refresh()
-    } catch (e) { setNotice(e.message) }
+      const { data: command, error } = await supabase.from('cctv_commands').insert({
+        command_type: 'DELETE_COMPLETED_MEDIA', status: 'PENDING'
+      }).select('id').single()
+      if (error) throw error
+      setNotice(`Deletion request queued (${command.id}). The Windows CCTV computer will process it when online.`)
+      setConfirm(false)
+    } catch (e) { setNotice(e.message || 'Could not queue deletion command.') }
     finally { setBusy(false) }
   }
+
+  async function signIn(e) {
+    e.preventDefault(); setNotice('')
+    const {data, error} = await supabase.auth.signInWithPassword({email: adminEmail, password: adminPassword})
+    if (error) setNotice(error.message); else { setSession(data.session); setAdminPassword(''); setNotice('Administrator signed in.') }
+  }
+  async function signOut() { await supabase.auth.signOut(); setSession(null) }
+
 
   const nav = [
     ['Overview', LayoutDashboard], ['Events', Activity],
@@ -67,7 +83,7 @@ export default function App() {
       <div className="sidebottom"><div className="secure"><ShieldCheck size={17}/><span><b>Local-first storage</b><small>Media stays on CCTV PC</small></span></div><small className="version">DASHBOARD · 1.0</small></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><div className="eyebrow">SECURITY OPERATIONS / {section.toUpperCase()}</div><h1>{section}</h1></div><div className="topactions"><span className={`connection ${error?'offline':''}`}><i/>{error?'API disconnected':'API connected'}</span><button className="iconbtn" onClick={refresh} title="Refresh"><RefreshCw size={17}/></button><div className="avatar">C</div></div></header>
+      <header className="topbar"><div><div className="eyebrow">SECURITY OPERATIONS / {section.toUpperCase()}</div><h1>{section}</h1></div><div className="topactions"><span className={`connection ${error?'offline':''}`}><i/>{error?'API disconnected':'API connected'}</span><button className="iconbtn" onClick={refresh} title="Refresh"><RefreshCw size={17}/></button>{session ? <button className="secondary" onClick={signOut}>Sign out</button> : <form onSubmit={signIn} style={{display:'flex',gap:6}}><input aria-label="Admin email" placeholder="Admin email" type="email" value={adminEmail} onChange={e=>setAdminEmail(e.target.value)} required/><input aria-label="Admin password" placeholder="Password" type="password" value={adminPassword} onChange={e=>setAdminPassword(e.target.value)} required/><button className="secondary" type="submit">Admin sign in</button></form>}</div></header>
       {error && <div className="alert danger"><WifiOff size={18}/><span>{error}</span></div>}
       {notice && <div className="alert info"><CircleHelp size={18}/><span>{notice}</span><button onClick={()=>setNotice('')}><X size={16}/></button></div>}
       {low && <div className="alert warning"><AlertTriangle size={18}/><span><b>Storage threshold reached.</b> Only {bytes(storage.free_bytes)} free; alert threshold is {bytes(storage.threshold_bytes)}. WhatsApp warning is handled by the local CCTV service.</span></div>}
@@ -95,15 +111,15 @@ export default function App() {
       {section==='Events' && <section className="panel"><div className="panelhead"><div><h3>Detection history</h3><p>Event metadata remains available after local media deletion.</p></div><div className="search"><Search size={15}/><input placeholder="Search events..." value={query} onChange={e=>setQuery(e.target.value)}/></div></div><EventTable events={filtered}/></section>}
 
       {section==='Recordings' && <section className="panel"><div className="panelhead"><div><h3>Local recordings</h3><p>MP4 files stored on the CCTV computer</p></div><button className="dangerbtn" onClick={()=>setConfirm(true)}><Trash2 size={15}/> Delete all local media</button></div>
-        <div className="callout"><AlertTriangle size={17}/><span>This permanently deletes files under Recordings, EventClips and CapturedPhotos. Event history in SQLite/Supabase is retained. Deletion is blocked if a continuous recording is active.</span></div>
+        <div className="callout"><AlertTriangle size={17}/><span>This deletes completed recordings, event clips and snapshots. Any file currently being written is kept, and live recording continues. Event history is retained.</span></div>
         <div className="recordlist">{recordings.map((r,i)=><div className="recordrow" key={`${r.name}-${i}`}><span className="fileicon"><Video size={18}/></span><span className="recordname"><b>{r.name}</b><small>{r.camera} · {date(r.modified)}</small></span><span className="filesize">{bytes(r.size_bytes)}</span><a className="openlink" href={`${API}${r.url}`} target="_blank" rel="noreferrer">Open</a></div>)}{!recordings.length&&<Empty text="No local recordings found."/>}</div>
       </section>}
 
       {section==='Cameras' && <div className="cameraGrid">{(data?.cameras||[]).map(c=><section className="panel cameraPanel" key={c.name}><div className="panelhead"><div><h3>{c.name.replace('_',' ')}</h3><p>RTSP live stream</p></div><span className={`pill ${c.status==='online'?'green':'gray'}`}>{c.status}</span></div><div className="liveframe"><img src={`${API}${c.stream_url}`} alt={`${c.name} live stream`} onError={e=>{e.currentTarget.style.display='none'}}/><div className="liveplaceholder"><Camera size={28}/><span>Live feed requires local network access</span></div></div></section>)}</div>}
 
-      <footer><span>SQLite primary · Supabase metadata sync planned/configured separately</span><span>Last refresh: {date(data?.updated_at)}</span></footer>
+      <footer><span>SQLite local · Supabase event metadata and command queue</span><span>Last refresh: {date(data?.updated_at)}</span></footer>
     </main>
-    {confirm && <div className="modalback"><div className="modal"><div className="modalicon"><Trash2 size={21}/></div><h2>Delete all local CCTV media?</h2><p>This removes continuous recordings, event clips and captured snapshots from the local computer. Historical detection records will remain. This action cannot be undone.</p><div className="modalactions"><button className="secondary" onClick={()=>setConfirm(false)} disabled={busy}>Cancel</button><button className="dangerbtn" onClick={deleteAll} disabled={busy}>{busy?'Deleting…':'Delete all media'}</button></div></div></div>}
+    {confirm && <div className="modalback"><div className="modal"><div className="modalicon"><Trash2 size={21}/></div><h2>Delete all local CCTV media?</h2><p>This queues a request for the Windows CCTV computer. It will delete completed recordings, clips and snapshots only. Active files are protected; event history remains. The computer must be online to process the request.</p><div className="modalactions"><button className="secondary" onClick={()=>setConfirm(false)} disabled={busy}>Cancel</button><button className="dangerbtn" onClick={deleteAll} disabled={busy}>{busy?'Queueing…':'Queue deletion'}</button></div></div></div>}
   </div>
 }
 function Stat({icon:Icon,label,value,sub}) { return <div className="statcard"><span className="staticon"><Icon size={18}/></span><span className="statlabel">{label}</span><b>{value}</b><small>{sub}</small></div> }
