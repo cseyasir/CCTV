@@ -60,7 +60,7 @@ export default function App() {
         events: cloudEvents,
         recordings: recordingResult.data || [],
         cameras: cameraResult.data || [],
-        storage: system ? { ...system, threshold_bytes: 100 * 1024 ** 3 } : null,
+        storage: system ? { ...system, threshold_bytes: 14 * 1024 ** 3 } : null,
         agent,
         stats: {
           total_events: cloudEvents.length,
